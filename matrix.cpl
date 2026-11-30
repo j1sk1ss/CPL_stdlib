@@ -1,0 +1,290 @@
+#include "matrix_h.cpl"
+
+glob function matrix::new(u64 n_rows, u64 n_cols) -> ptr matrix {
+    if not n_rows; return 0 as ptr matrix;
+    if not n_cols; return 0 as ptr matrix;
+
+    ptr matrix self = malloc(sizeof(matrix) as u64) as ptr matrix;
+    if not self; return 0 as ptr matrix;
+
+    u64 elem_size = sizeof(f64) as u64;
+    u64 count = n_rows * n_cols;
+    ptr i0 data = malloc(count * elem_size);
+    if not data; {
+        free(self as ptr i0);
+        return 0 as ptr matrix;
+    }
+
+    self.rows = n_rows;
+    self.cols = n_cols;
+    self.data = data as ptr f64;
+
+    f64 zero = 0.0;
+    self.fill(zero);
+    self
+}
+
+glob function matrix::destroy(ptr matrix self) -> i0 {
+    if not self; return;
+    if self.data; free(self.data as ptr i0);
+    free(self as ptr i0);
+}
+
+glob function matrix::get(ptr matrix self, u64 r, u64 c) -> f64 {
+    if r >= self.rows; return 0.0;
+    if c >= self.cols; return 0.0;
+
+    self.data[r * self.cols + c]
+}
+
+glob function matrix::set(ptr matrix self, u64 r, u64 c, f64 value) -> bool {
+    if r >= self.rows; return false;
+    if c >= self.cols; return false;
+
+    self.data[r * self.cols + c] = value;
+    true
+}
+
+glob function matrix::fill(ptr matrix self, f64 value) -> i0 {
+    u64 total = self.rows * self.cols;
+    u64 i = 0u64;
+    while i < total; {
+        self.data[i] = value;
+        i += 1;
+    }
+}
+
+function matrix_axpy(ptr f64 s, ptr f64 src, ptr f64 dst, u64 n) -> i0 {
+    asm(s, src, dst, n) {
+        "push r8",
+        "push r9",
+        "push r10",
+
+        "mov rax, %0",
+        "vbroadcastsd ymm0, [rax]",
+        "mov r8, %1",
+        "mov r9, %2",
+        "mov r10, %3",
+
+        ".axpy_loop16:",
+        "cmp r10, 16",
+        "jb .axpy_loop4",
+
+        "vmovupd ymm1, [r9]",
+        "vmovupd ymm2, [r9 + 32]",
+        "vmovupd ymm3, [r9 + 64]",
+        "vmovupd ymm4, [r9 + 96]",
+
+        "vfmadd231pd ymm1, ymm0, [r8]",
+        "vfmadd231pd ymm2, ymm0, [r8 + 32]",
+        "vfmadd231pd ymm3, ymm0, [r8 + 64]",
+        "vfmadd231pd ymm4, ymm0, [r8 + 96]",
+
+        "vmovupd [r9], ymm1",
+        "vmovupd [r9 + 32], ymm2",
+        "vmovupd [r9 + 64], ymm3",
+        "vmovupd [r9 + 96], ymm4",
+
+        "add r8, 128",
+        "add r9, 128",
+        "sub r10, 16",
+        "jmp .axpy_loop16",
+
+        ".axpy_loop4:",
+        "cmp r10, 4",
+        "jb .axpy_loop1",
+
+        "vmovupd ymm1, [r9]",
+        "vfmadd231pd ymm1, ymm0, [r8]",
+        "vmovupd [r9], ymm1",
+
+        "add r8, 32",
+        "add r9, 32",
+        "sub r10, 4",
+        "jmp .axpy_loop4",
+
+        ".axpy_loop1:",
+        "test r10, r10",
+        "jz .axpy_done",
+
+        "vmovsd xmm1, [r9]",
+        "vfmadd231sd xmm1, xmm0, [r8]",
+        "vmovsd [r9], xmm1",
+
+        "add r8, 8",
+        "add r9, 8",
+        "dec r10",
+        "jmp .axpy_loop1",
+
+        ".axpy_done:",
+        "vzeroupper",
+
+        "pop r10",
+        "pop r9",
+        "pop r8"
+    }
+}
+
+glob function matrix::multiply_into(ptr matrix self, ptr matrix a, ptr matrix b) -> bool {
+    if not self; return false;
+    if not a; return false;
+    if not b; return false;
+    if self == a; return false;
+    if self == b; return false;
+    if a.cols != b.rows; return false;
+    if self.rows != a.rows; return false;
+    if self.cols != b.cols; return false;
+
+    f64 zero = 0.0;
+    self.fill(zero);
+
+    u64 n = b.cols;
+    u64 even = n - (n % 2);
+
+    u64 i = 0u64;
+    while i < a.rows; {
+        u64 k = 0u64;
+        while k < a.cols; {
+            f64 a_ik = a.data[i * a.cols + k];
+            ptr f64 scalar = ref a_ik;
+            ptr f64 src = ref b.data[k * b.cols];
+            ptr f64 dst = ref self.data[i * self.cols];
+
+            matrix_axpy(scalar, src, dst, even);
+
+            if even < n; {
+                u64 j = even;
+                dst[j] = dst[j] + a_ik * src[j];
+            }
+            k += 1;
+        }
+        i += 1;
+    }
+
+    true
+}
+
+glob function matrix::multiply(ptr matrix a, ptr matrix b) -> ptr matrix {
+    if not a; return 0 as ptr matrix;
+    if not b; return 0 as ptr matrix;
+
+    ptr matrix out = matrix::new(a.rows, b.cols);
+    if not out; return 0 as ptr matrix;
+
+    if not out.multiply_into(a, b); {
+        out.destroy();
+        return 0 as ptr matrix;
+    }
+
+    out
+}
+
+@[test] @[abi]
+function multiply_known_result() -> i0 {
+    u64 m = 2u64;
+    u64 k = 3u64;
+    u64 n = 2u64;
+    ptr matrix a = matrix::new(m, k);
+    ptr matrix b = matrix::new(k, n);
+    assert(a == (0 as ptr matrix), ref "allocation of A failed\n", 1i8);
+    assert(b == (0 as ptr matrix), ref "allocation of B failed\n", 1i8);
+
+    u64 i = 0u64;
+    while i < 6u64; {
+        f64 av = (i + 1u64) as f64;
+        f64 bv = (i + 7u64) as f64;
+        a.data[i] = av;
+        b.data[i] = bv;
+        i += 1u64;
+    }
+
+    ptr matrix c = a.multiply(b);
+    assert(c == (0 as ptr matrix), ref "multiply returned null\n", 2i8);
+
+    f64 e00 = 58.0;
+    f64 e01 = 64.0;
+    f64 e10 = 139.0;
+    f64 e11 = 154.0;
+    f64 v00 = c.data[0];
+    f64 v01 = c.data[1];
+    f64 v10 = c.data[2];
+    f64 v11 = c.data[3];
+    assert(v00 != e00, ref "C[0][0] is wrong\n", 3i8);
+    assert(v01 != e01, ref "C[0][1] is wrong\n", 4i8);
+    assert(v10 != e10, ref "C[1][0] is wrong\n", 5i8);
+    assert(v11 != e11, ref "C[1][1] is wrong\n", 6i8);
+
+    c.destroy();
+    b.destroy();
+    a.destroy();
+}
+
+@[test] @[abi]
+function multiply_odd_size_identity() -> i0 {
+    u64 n = 3u64;
+    ptr matrix a = matrix::new(n, n);
+    ptr matrix id = matrix::new(n, n);
+    assert(a == (0 as ptr matrix), ref "allocation of A failed\n", 1i8);
+    assert(id == (0 as ptr matrix), ref "allocation of I failed\n", 1i8);
+
+    u64 i = 0u64;
+    while i < 9u64; {
+        f64 av = (i + 1u64) as f64;
+        a.data[i] = av;
+        i += 1u64;
+    }
+
+    u64 d = 0u64;
+    f64 one = 1.0;
+    while d < n; {
+        bool ok = id.set(d, d, one);
+        assert(not ok, ref "identity set failed\n", 2i8);
+        d += 1u64;
+    }
+
+    ptr matrix c = a.multiply(id);
+    assert(c == (0 as ptr matrix), ref "multiply returned null\n", 3i8);
+
+    u64 e = 0u64;
+    while e < 9u64; {
+        f64 got = c.data[e];
+        f64 want = a.data[e];
+        assert(got != want, ref "A * I != A", 4i8);
+        e += 1u64;
+    }
+
+    c.destroy();
+    id.destroy();
+    a.destroy();
+}
+
+@[test] @[abi]
+function multiply_shape_mismatch_returns_null() -> i0 {
+    u64 m = 2u64;
+    u64 k = 3u64;
+    ptr matrix a = matrix::new(m, k);
+    assert(a == (0 as ptr matrix), ref "allocation of A failed\n", 1i8);
+
+    ptr matrix bad = a.multiply(a);
+    assert(bad != (0 as ptr matrix), ref "2x3 * 2x3 must be rejected\n", 2i8);
+
+    a.destroy();
+}
+
+@[test] @[abi]
+function out_of_range_access() -> i0 {
+    u64 m = 2u64;
+    u64 k = 3u64;
+    ptr matrix a = matrix::new(m, k);
+    assert(a == (0 as ptr matrix), ref "allocation of A failed\n", 1i8);
+
+    u64 far = 9u64;
+    f64 val = 1.0;
+    bool ok = a.set(far, far, val);
+    assert(ok, ref "set out of range must return false\n", 3i8);
+
+    f64 v = a.get(far, far);
+    assert(v != 0.0, ref "get out of range must return 0.0\n", 2i8);
+
+    a.destroy();
+}

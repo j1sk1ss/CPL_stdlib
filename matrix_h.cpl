@@ -1,0 +1,93 @@
+#ifndef CPL_MATRIX_H_
+#define CPL_MATRIX_H_ 0
+
+#include "stdlib_h.cpl"
+#include "stdbool_h.cpl"
+#include "test_h.cpl"
+
+:/ Dense row-major matrix of f64 values.
+- `rows`:[u64] - Number of rows.
+- `cols`:[u64] - Number of columns.
+- `data`:[ptr f64] - Row-major storage of `rows * cols` elements.
+
+The matrix owns its `data` buffer and the object itself. Release it with `destroy`.
+/:
+container matrix {
+    u64     rows;
+    u64     cols;
+    ptr f64 data;
+
+    :/ Allocates a zero-filled matrix.
+    - `n_rows`:[u64] - Number of rows, must be greater than zero.
+    - `n_cols`:[u64] - Number of columns, must be greater than zero.
+
+    Returns the new matrix or a null pointer on invalid size or allocation failure:[ptr matrix]
+    /:
+    @[abi]
+    glob function new(u64 n_rows, u64 n_cols) -> ptr matrix;
+
+    :/ Releases the matrix object and its element buffer.
+    - `self`:[ptr matrix] - Matrix to release. A null pointer is ignored.
+
+    Returns nothing:[i0]
+    /:
+    @[self]
+    @[abi]
+    glob function destroy(ptr matrix self) -> i0;
+
+    :/ Reads one element.
+    - `self`:[ptr matrix] - Source matrix.
+    - `r`:[u64] - Row index.
+    - `c`:[u64] - Column index.
+
+    Returns the element, or 0.0 when the index is out of range:[f64]
+    /:
+    @[self]
+    @[abi]
+    glob function get(ptr matrix self, u64 r, u64 c) -> f64;
+
+    :/ Writes one element.
+    - `self`:[ptr matrix] - Destination matrix.
+    - `r`:[u64] - Row index.
+    - `c`:[u64] - Column index.
+    - `value`:[f64] - Value to store.
+
+    Returns true on success, false when the index is out of range:[bool]
+    /:
+    @[self]
+    @[abi]
+    glob function set(ptr matrix self, u64 r, u64 c, f64 value) -> bool;
+
+    :/ Sets every element of the matrix to one value.
+    - `self`:[ptr matrix] - Matrix to modify.
+    - `value`:[f64] - Value to store in each element.
+
+    Returns nothing:[i0]
+    /:
+    @[self]
+    @[abi]
+    glob function fill(ptr matrix self, f64 value) -> i0;
+
+    :/ Computes `a * b` into an already allocated matrix `self`.
+    - `self`:[ptr matrix] - Output matrix, must be `a.rows x b.cols`. Must not alias `a` or `b`.
+    - `a`:[ptr matrix] - Left operand, must be `m x k`.
+    - `b`:[ptr matrix] - Right operand, must be `k x n`.
+
+    Returns true on success, false on null arguments, shape mismatch or aliasing:[bool]
+    /:
+    @[self]
+    @[abi]
+    glob function multiply_into(ptr matrix self, ptr matrix a, ptr matrix b) -> bool;
+
+    :/ Computes the matrix product `a * b` in a newly allocated matrix.
+    - `a`:[ptr matrix] - Left operand, must be `m x k`.
+    - `b`:[ptr matrix] - Right operand, must be `k x n`.
+
+    Returns a new `m x n` matrix that the caller must release with `destroy`, or a null pointer on failure:[ptr matrix]
+    /:
+    @[self]
+    @[abi]
+    glob function multiply(ptr matrix a, ptr matrix b) -> ptr matrix;
+}
+
+#endif
