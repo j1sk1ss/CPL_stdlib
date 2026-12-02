@@ -1,17 +1,29 @@
 #include "matrix_h.cpl"
 
+#ifdef CCPL_GNUI386
+    #define MATRIX_MAX_ELEMENTS 536870911u64
+#endif
+#ifndef CCPL_GNUI386
+    #define MATRIX_MAX_ELEMENTS 2305843009213693951u64
+#endif
+
 glob function matrix::new(u64 n_rows, u64 n_cols) -> ptr matrix {
-    if not n_rows; return 0 as ptr matrix;
-    if not n_cols; return 0 as ptr matrix;
+    if
+        not n_rows                            ||
+        not n_cols                            ||
+        n_cols > MATRIX_MAX_ELEMENTS          ||
+        n_rows > MATRIX_MAX_ELEMENTS / n_cols;
+    return 0 as ptr matrix;
+
+    u64 elem_size = sizeof(f64) as u64;
 
     ptr matrix self = malloc(sizeof(matrix) as u64) as ptr matrix;
     if not self; return 0 as ptr matrix;
 
-    u64 elem_size = sizeof(f64) as u64;
     u64 count = n_rows * n_cols;
-    ptr i0 data = malloc(count * elem_size);
+    ptr i0 data = calloc(count, elem_size);
     if not data; {
-        free(self as ptr i0);
+        defer free(self as ptr i0);
         return 0 as ptr matrix;
     }
 
@@ -19,33 +31,38 @@ glob function matrix::new(u64 n_rows, u64 n_cols) -> ptr matrix {
     self.cols = n_cols;
     self.data = data as ptr f64;
 
-    f64 zero = 0.0;
-    self.fill(zero);
     self
 }
 
 glob function matrix::destroy(ptr matrix self) -> i0 {
     if not self; return;
+    defer free(self as ptr i0);
     if self.data; free(self.data as ptr i0);
-    free(self as ptr i0);
 }
 
 glob function matrix::get(ptr matrix self, u64 r, u64 c) -> f64 {
-    if r >= self.rows; return 0.0;
-    if c >= self.cols; return 0.0;
+    if
+        not self       ||
+        r >= self.rows ||
+        c >= self.cols;
+    return 0.0;
 
     self.data[r * self.cols + c]
 }
 
 glob function matrix::set(ptr matrix self, u64 r, u64 c, f64 value) -> bool {
-    if r >= self.rows; return false;
-    if c >= self.cols; return false;
+    if
+        not self       ||
+        r >= self.rows ||
+        c >= self.cols;
+    return false;
 
     self.data[r * self.cols + c] = value;
     true
 }
 
 glob function matrix::fill(ptr matrix self, f64 value) -> i0 {
+    if not self; return;
     u64 total = self.rows * self.cols;
     u64 i = 0u64;
     while i < total; {
@@ -54,128 +71,468 @@ glob function matrix::fill(ptr matrix self, f64 value) -> i0 {
     }
 }
 
-function matrix_axpy(ptr f64 s, ptr f64 src, ptr f64 dst, u64 n) -> i0 {
-    asm(s, src, dst, n) {
+#ifndef CPL_MATRIX_PORTABLE
+#ifdef CCPL_GNU64
+#define CPL_MATRIX_X86_64 1
+#endif
+#ifdef CCPL_MACHO64
+#define CPL_MATRIX_X86_64 1
+#endif
+#endif
+
+#ifdef CPL_MATRIX_X86_64
+@[inline(never)]
+function matrix_detect_simd(ptr u64 result) -> i0 {
+    asm(result) {
+        "push rax",
+        "push rbx",
+        "push rcx",
+        "push rdx",
         "push r8",
-        "push r9",
-        "push r10",
-
-        "mov rax, %0",
-        "vbroadcastsd ymm0, [rax]",
-        "mov r8, %1",
-        "mov r9, %2",
-        "mov r10, %3",
-
-        ".axpy_loop16:",
-        "cmp r10, 16",
-        "jb .axpy_loop4",
-
-        "vmovupd ymm1, [r9]",
-        "vmovupd ymm2, [r9 + 32]",
-        "vmovupd ymm3, [r9 + 64]",
-        "vmovupd ymm4, [r9 + 96]",
-
-        "vfmadd231pd ymm1, ymm0, [r8]",
-        "vfmadd231pd ymm2, ymm0, [r8 + 32]",
-        "vfmadd231pd ymm3, ymm0, [r8 + 64]",
-        "vfmadd231pd ymm4, ymm0, [r8 + 96]",
-
-        "vmovupd [r9], ymm1",
-        "vmovupd [r9 + 32], ymm2",
-        "vmovupd [r9 + 64], ymm3",
-        "vmovupd [r9 + 96], ymm4",
-
-        "add r8, 128",
-        "add r9, 128",
-        "sub r10, 16",
-        "jmp .axpy_loop16",
-
-        ".axpy_loop4:",
-        "cmp r10, 4",
-        "jb .axpy_loop1",
-
-        "vmovupd ymm1, [r9]",
-        "vfmadd231pd ymm1, ymm0, [r8]",
-        "vmovupd [r9], ymm1",
-
-        "add r8, 32",
-        "add r9, 32",
-        "sub r10, 4",
-        "jmp .axpy_loop4",
-
-        ".axpy_loop1:",
-        "test r10, r10",
-        "jz .axpy_done",
-
-        "vmovsd xmm1, [r9]",
-        "vfmadd231sd xmm1, xmm0, [r8]",
-        "vmovsd [r9], xmm1",
-
-        "add r8, 8",
-        "add r9, 8",
-        "dec r10",
-        "jmp .axpy_loop1",
-
-        ".axpy_done:",
-        "vzeroupper",
-
-        "pop r10",
-        "pop r9",
-        "pop r8"
+        "push %0",
+        "pop r8",
+        "mov qword [r8], 0",
+        "mov eax, 1",
+        "cpuid",
+        
+        "and ecx, 0x18001000",
+        "cmp ecx, 0x18001000",
+        "jne .matrix_no_simd",
+        "xor ecx, ecx",
+        "xgetbv",
+        
+        "and eax, 6",
+        "cmp eax, 6",
+        "jne .matrix_no_simd",
+        "mov qword [r8], 1",
+        ".matrix_no_simd:",
+        "pop r8",
+        "pop rdx",
+        "pop rcx",
+        "pop rbx",
+        "pop rax"
     }
 }
 
+function matrix_multiply_row(ptr f64 a, ptr f64 b, ptr f64 dst, u64 inner, u64 cols) -> i0 {
+    asm(a, b, dst, inner, cols) {
+        "push rax",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "push %0",
+        "push %1",
+        "push %2",
+        "push %3",
+        "push %4",
+        "pop r12",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "mov r13, r12",
+        "shl r13, 3",
+        "cmp r12, 32",
+        "ja .mm_stream",
+        ".mm_cols16:",
+        "cmp r12, 16",
+        "jb .mm_cols4",
+        "vxorpd ymm1, ymm1, ymm1",
+        "vxorpd ymm2, ymm2, ymm2",
+        "vxorpd ymm3, ymm3, ymm3",
+        "vxorpd ymm4, ymm4, ymm4",
+        "mov r14, r8",
+        "mov r15, r9",
+        "mov rax, r11",
+        ".mm_k16:",
+        "vbroadcastsd ymm0, [r14]",
+        "vfmadd231pd ymm1, ymm0, [r15]",
+        "vfmadd231pd ymm2, ymm0, [r15 + 32]",
+        "vfmadd231pd ymm3, ymm0, [r15 + 64]",
+        "vfmadd231pd ymm4, ymm0, [r15 + 96]",
+        "add r14, 8",
+        "add r15, r13",
+        "dec rax",
+        "jnz .mm_k16",
+        "vmovupd [r10], ymm1",
+        "vmovupd [r10 + 32], ymm2",
+        "vmovupd [r10 + 64], ymm3",
+        "vmovupd [r10 + 96], ymm4",
+        "add r9, 128",
+        "add r10, 128",
+        "sub r12, 16",
+        "jmp .mm_cols16",
+        ".mm_cols4:",
+        "cmp r12, 4",
+        "jb .mm_cols1",
+        "vxorpd ymm1, ymm1, ymm1",
+        "mov r14, r8",
+        "mov r15, r9",
+        "mov rax, r11",
+        ".mm_k4:",
+        "vbroadcastsd ymm0, [r14]",
+        "vfmadd231pd ymm1, ymm0, [r15]",
+        "add r14, 8",
+        "add r15, r13",
+        "dec rax",
+        "jnz .mm_k4",
+        "vmovupd [r10], ymm1",
+        "add r9, 32",
+        "add r10, 32",
+        "sub r12, 4",
+        "jmp .mm_cols4",
+        ".mm_cols1:",
+        "cmp r12, 1",
+        "jb .mm_done",
+        "vxorpd xmm1, xmm1, xmm1",
+        "mov r14, r8",
+        "mov r15, r9",
+        "mov rax, r11",
+        ".mm_k1:",
+        "vmovsd xmm0, [r14]",
+        "vfmadd231sd xmm1, xmm0, [r15]",
+        "add r14, 8",
+        "add r15, r13",
+        "dec rax",
+        "jnz .mm_k1",
+        "vmovsd [r10], xmm1",
+        "add r9, 8",
+        "add r10, 8",
+        "sub r12, 1",
+        "jmp .mm_cols1",
+        ".mm_stream:",
+        "mov r14, r10",
+        "mov rax, r12",
+        "vxorpd ymm0, ymm0, ymm0",
+        ".mm_zero16:",
+        "cmp rax, 16",
+        "jb .mm_zero4",
+        "vmovupd [r14], ymm0",
+        "vmovupd [r14 + 32], ymm0",
+        "vmovupd [r14 + 64], ymm0",
+        "vmovupd [r14 + 96], ymm0",
+        "add r14, 128",
+        "sub rax, 16",
+        "jmp .mm_zero16",
+        ".mm_zero4:",
+        "cmp rax, 4",
+        "jb .mm_zero1",
+        "vmovupd [r14], ymm0",
+        "add r14, 32",
+        "sub rax, 4",
+        "jmp .mm_zero4",
+        ".mm_zero1:",
+        "cmp rax, 1",
+        "jb .mm_stream_k",
+        "vmovsd [r14], xmm0",
+        "add r14, 8",
+        "sub rax, 1",
+        "jmp .mm_zero1",
+        ".mm_stream_k:",
+        "vbroadcastsd ymm0, [r8]",
+        "mov r14, r9",
+        "mov r15, r10",
+        "mov rax, r12",
+        ".mm_stream16:",
+        "cmp rax, 16",
+        "jb .mm_stream4",
+        "vmovupd ymm1, [r15]",
+        "vmovupd ymm2, [r15 + 32]",
+        "vmovupd ymm3, [r15 + 64]",
+        "vmovupd ymm4, [r15 + 96]",
+        "vfmadd231pd ymm1, ymm0, [r14]",
+        "vfmadd231pd ymm2, ymm0, [r14 + 32]",
+        "vfmadd231pd ymm3, ymm0, [r14 + 64]",
+        "vfmadd231pd ymm4, ymm0, [r14 + 96]",
+        "vmovupd [r15], ymm1",
+        "vmovupd [r15 + 32], ymm2",
+        "vmovupd [r15 + 64], ymm3",
+        "vmovupd [r15 + 96], ymm4",
+        "add r14, 128",
+        "add r15, 128",
+        "sub rax, 16",
+        "jmp .mm_stream16",
+        ".mm_stream4:",
+        "cmp rax, 4",
+        "jb .mm_stream1",
+        "vmovupd ymm1, [r15]",
+        "vfmadd231pd ymm1, ymm0, [r14]",
+        "vmovupd [r15], ymm1",
+        "add r14, 32",
+        "add r15, 32",
+        "sub rax, 4",
+        "jmp .mm_stream4",
+        ".mm_stream1:",
+        "cmp rax, 1",
+        "jb .mm_stream_next",
+        "vmovsd xmm1, [r15]",
+        "vfmadd231sd xmm1, xmm0, [r14]",
+        "vmovsd [r15], xmm1",
+        "add r14, 8",
+        "add r15, 8",
+        "sub rax, 1",
+        "jmp .mm_stream1",
+        ".mm_stream_next:",
+        "add r8, 8",
+        "mov r9, r14",
+        "dec r11",
+        "jnz .mm_stream_k",
+        ".mm_done:",
+        "vzeroupper",
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rax"
+    }
+}
+
+#endif
+
 glob function matrix::multiply_into(ptr matrix self, ptr matrix a, ptr matrix b) -> bool {
-    if not self; return false;
-    if not a; return false;
-    if not b; return false;
-    if self == a; return false;
-    if self == b; return false;
-    if a.cols != b.rows; return false;
-    if self.rows != a.rows; return false;
-    if self.cols != b.cols; return false;
+    if
+        not self                    ||
+        not a                       ||
+        not b                       ||
+        self == a                   ||
+        self == b                   ||
+        a.cols != b.rows            ||
+        self.rows != a.rows         ||
+        self.cols != b.cols         ||
+        self.data == (0 as ptr f64) ||
+        a.data == (0 as ptr f64)    ||
+        b.data == (0 as ptr f64)    ||
+        self.data == a.data         ||
+        self.data == b.data         ||
+        not a.rows                  ||
+        not a.cols                  ||
+        not b.cols;
+    return false;
 
-    f64 zero = 0.0;
-    self.fill(zero);
+#ifdef CPL_MATRIX_X86_64
+    u64 supported;
+    matrix_detect_simd(ref supported);
+    if supported != 0u64; {
+        u64 r = 0u64;
+        while r < a.rows; {
+            ptr f64 row = ref a.data[r * a.cols];
+            ptr f64 dst = ref self.data[r * self.cols];
+            matrix_multiply_row(row, b.data, dst, a.cols, b.cols);
+            r += 1u64;
+        }
+        return true;
+    }
+#endif
 
-    u64 n = b.cols;
-    u64 even = n - (n % 2);
-
+    self.fill(0.0);
     u64 i = 0u64;
     while i < a.rows; {
+        ptr f64 row = ref a.data[i * a.cols];
+        ptr f64 dst = ref self.data[i * self.cols];
         u64 k = 0u64;
         while k < a.cols; {
-            f64 a_ik = a.data[i * a.cols + k];
-            ptr f64 scalar = ref a_ik;
+            f64 value = row[k];
             ptr f64 src = ref b.data[k * b.cols];
-            ptr f64 dst = ref self.data[i * self.cols];
-
-            matrix_axpy(scalar, src, dst, even);
-
-            if even < n; {
-                u64 j = even;
-                dst[j] = dst[j] + a_ik * src[j];
+            u64 j = 0u64;
+            while j < b.cols; {
+                dst[j] = dst[j] + value * src[j];
+                j += 1u64;
             }
-            k += 1;
+            k += 1u64;
         }
-        i += 1;
+        i += 1u64;
     }
 
     true
 }
 
 glob function matrix::multiply(ptr matrix a, ptr matrix b) -> ptr matrix {
-    if not a; return 0 as ptr matrix;
-    if not b; return 0 as ptr matrix;
+    if
+        not a            ||
+        not b            ||
+        a.cols != b.rows;
+    return 0 as ptr matrix;
 
     ptr matrix out = matrix::new(a.rows, b.cols);
     if not out; return 0 as ptr matrix;
 
     if not out.multiply_into(a, b); {
-        out.destroy();
+        defer out.destroy();
         return 0 as ptr matrix;
     }
 
+    out
+}
+
+glob function matrix::flatten(ptr matrix self) -> ptr f64 {
+    if
+        not self                                    ||
+        self.data == (0 as ptr f64)                 ||
+        not self.rows                               ||
+        not self.cols                               ||
+        self.cols > MATRIX_MAX_ELEMENTS             ||
+        self.rows > MATRIX_MAX_ELEMENTS / self.cols;
+    return 0 as ptr f64;
+
+    u64 elem_size = sizeof(f64) as u64;
+
+    u64 bytes = self.rows * self.cols * elem_size;
+    ptr i0 out = malloc(bytes);
+    if not out; return 0 as ptr f64;
+    memcpy(out, self.data as ptr i0, bytes);
+    out as ptr f64
+}
+
+glob function matrix::clone(ptr matrix self) -> ptr matrix {
+    if
+        not self                    ||
+        self.data == (0 as ptr f64);
+    return 0 as ptr matrix;
+
+    ptr matrix out = matrix::new(self.rows, self.cols);
+    if not out; return 0 as ptr matrix;
+    u64 bytes = self.rows * self.cols * (sizeof(f64) as u64);
+    memcpy(out.data as ptr i0, self.data as ptr i0, bytes);
+    out
+}
+
+glob function matrix::transpose(ptr matrix self) -> ptr matrix {
+    if
+        not self                    ||
+        self.data == (0 as ptr f64);
+    return 0 as ptr matrix;
+
+    ptr matrix out = matrix::new(self.cols, self.rows);
+    if not out; return 0 as ptr matrix;
+    u64 r = 0u64;
+    while r < self.rows; {
+        u64 c = 0u64;
+        while c < self.cols; {
+            out.data[c * out.cols + r] = self.data[r * self.cols + c];
+            c += 1u64;
+        }
+        r += 1u64;
+    }
+    out
+}
+
+glob function matrix::add(ptr matrix a, ptr matrix b) -> ptr matrix {
+    if
+        not a                    ||
+        not b                    ||
+        a.data == (0 as ptr f64) ||
+        b.data == (0 as ptr f64) ||
+        a.rows != b.rows         ||
+        a.cols != b.cols;
+    return 0 as ptr matrix;
+
+    ptr matrix out = matrix::new(a.rows, a.cols);
+    if not out; return 0 as ptr matrix;
+    u64 total = a.rows * a.cols;
+    u64 i = 0u64;
+    while i < total; {
+        out.data[i] = a.data[i] + b.data[i];
+        i += 1u64;
+    }
+    out
+}
+
+glob function matrix::subtract(ptr matrix a, ptr matrix b) -> ptr matrix {
+    if
+        not a                    ||
+        not b                    ||
+        a.data == (0 as ptr f64) ||
+        b.data == (0 as ptr f64) ||
+        a.rows != b.rows         ||
+        a.cols != b.cols;
+    return 0 as ptr matrix;
+
+    ptr matrix out = matrix::new(a.rows, a.cols);
+    if not out; return 0 as ptr matrix;
+    u64 total = a.rows * a.cols;
+    u64 i = 0u64;
+    while i < total; {
+        out.data[i] = a.data[i] - b.data[i];
+        i += 1u64;
+    }
+    out
+}
+
+glob function matrix::add_scalar(ptr matrix self, f64 value) -> ptr matrix {
+    if
+        not self                    ||
+        self.data == (0 as ptr f64);
+    return 0 as ptr matrix;
+
+    ptr matrix out = matrix::new(self.rows, self.cols);
+    if not out; return 0 as ptr matrix;
+    u64 total = self.rows * self.cols;
+    u64 i = 0u64;
+    while i < total; {
+        out.data[i] = self.data[i] + value;
+        i += 1u64;
+    }
+    out
+}
+
+glob function matrix::subtract_scalar(ptr matrix self, f64 value) -> ptr matrix {
+    if
+        not self                    ||
+        self.data == (0 as ptr f64);
+    return 0 as ptr matrix;
+
+    ptr matrix out = matrix::new(self.rows, self.cols);
+    if not out; return 0 as ptr matrix;
+    u64 total = self.rows * self.cols;
+    u64 i = 0u64;
+    while i < total; {
+        out.data[i] = self.data[i] - value;
+        i += 1u64;
+    }
+    out
+}
+
+glob function matrix::multiply_scalar(ptr matrix self, f64 value) -> ptr matrix {
+    if
+        not self                    ||
+        self.data == (0 as ptr f64);
+    return 0 as ptr matrix;
+
+    ptr matrix out = matrix::new(self.rows, self.cols);
+    if not out; return 0 as ptr matrix;
+    u64 total = self.rows * self.cols;
+    u64 i = 0u64;
+    while i < total; {
+        out.data[i] = self.data[i] * value;
+        i += 1u64;
+    }
+    out
+}
+
+glob function matrix::divide_scalar(ptr matrix self, f64 value) -> ptr matrix {
+    if
+        not self                    ||
+        self.data == (0 as ptr f64) ||
+        value == 0.0;
+    return 0 as ptr matrix;
+
+    ptr matrix out = matrix::new(self.rows, self.cols);
+    if not out; return 0 as ptr matrix;
+    u64 total = self.rows * self.cols;
+    u64 i = 0u64;
+    while i < total; {
+        out.data[i] = self.data[i] / value;
+        i += 1u64;
+    }
     out
 }
 
@@ -187,7 +544,9 @@ function multiply_known_result() -> i0 {
     ptr matrix a = matrix::new(m, k);
     ptr matrix b = matrix::new(k, n);
     assert(a == (0 as ptr matrix), ref "allocation of A failed\n", 1i8);
+    defer a.destroy();
     assert(b == (0 as ptr matrix), ref "allocation of B failed\n", 1i8);
+    defer b.destroy();
 
     u64 i = 0u64;
     while i < 6u64; {
@@ -200,6 +559,7 @@ function multiply_known_result() -> i0 {
 
     ptr matrix c = a.multiply(b);
     assert(c == (0 as ptr matrix), ref "multiply returned null\n", 2i8);
+    defer c.destroy();
 
     f64 e00 = 58.0;
     f64 e01 = 64.0;
@@ -213,10 +573,6 @@ function multiply_known_result() -> i0 {
     assert(v01 != e01, ref "C[0][1] is wrong\n", 4i8);
     assert(v10 != e10, ref "C[1][0] is wrong\n", 5i8);
     assert(v11 != e11, ref "C[1][1] is wrong\n", 6i8);
-
-    c.destroy();
-    b.destroy();
-    a.destroy();
 }
 
 @[test] @[abi]
@@ -225,7 +581,9 @@ function multiply_odd_size_identity() -> i0 {
     ptr matrix a = matrix::new(n, n);
     ptr matrix id = matrix::new(n, n);
     assert(a == (0 as ptr matrix), ref "allocation of A failed\n", 1i8);
+    defer a.destroy();
     assert(id == (0 as ptr matrix), ref "allocation of I failed\n", 1i8);
+    defer id.destroy();
 
     u64 i = 0u64;
     while i < 9u64; {
@@ -244,6 +602,7 @@ function multiply_odd_size_identity() -> i0 {
 
     ptr matrix c = a.multiply(id);
     assert(c == (0 as ptr matrix), ref "multiply returned null\n", 3i8);
+    defer c.destroy();
 
     u64 e = 0u64;
     while e < 9u64; {
@@ -252,10 +611,6 @@ function multiply_odd_size_identity() -> i0 {
         assert(got != want, ref "A * I != A", 4i8);
         e += 1u64;
     }
-
-    c.destroy();
-    id.destroy();
-    a.destroy();
 }
 
 @[test] @[abi]
@@ -264,11 +619,10 @@ function multiply_shape_mismatch_returns_null() -> i0 {
     u64 k = 3u64;
     ptr matrix a = matrix::new(m, k);
     assert(a == (0 as ptr matrix), ref "allocation of A failed\n", 1i8);
+    defer a.destroy();
 
     ptr matrix bad = a.multiply(a);
     assert(bad != (0 as ptr matrix), ref "2x3 * 2x3 must be rejected\n", 2i8);
-
-    a.destroy();
 }
 
 @[test] @[abi]
@@ -277,6 +631,7 @@ function out_of_range_access() -> i0 {
     u64 k = 3u64;
     ptr matrix a = matrix::new(m, k);
     assert(a == (0 as ptr matrix), ref "allocation of A failed\n", 1i8);
+    defer a.destroy();
 
     u64 far = 9u64;
     f64 val = 1.0;
@@ -285,6 +640,110 @@ function out_of_range_access() -> i0 {
 
     f64 v = a.get(far, far);
     assert(v != 0.0, ref "get out of range must return 0.0\n", 2i8);
+}
 
-    a.destroy();
+@[test] @[abi]
+function scalar_and_flatten_methods() -> i0 {
+    ptr matrix a = matrix::new(2u64, 3u64);
+    assert(a == (0 as ptr matrix), ref "matrix allocation failed\n", 1i8);
+    defer a.destroy();
+    a.fill(2.0);
+    ptr matrix b = a.add_scalar(3.0);
+    assert(b == (0 as ptr matrix), ref "add_scalar failed\n", 2i8);
+    defer b.destroy();
+    ptr matrix c = b.subtract_scalar(2.0);
+    assert(c == (0 as ptr matrix), ref "subtract_scalar failed\n", 3i8);
+    defer c.destroy();
+    ptr matrix d = c.multiply_scalar(4.0);
+    assert(d == (0 as ptr matrix), ref "multiply_scalar failed\n", 4i8);
+    defer d.destroy();
+    ptr matrix e = d.divide_scalar(2.0);
+    assert(e == (0 as ptr matrix), ref "divide_scalar failed\n", 5i8);
+    defer e.destroy();
+    ptr f64 flat = e.flattten();
+    assert(flat == (0 as ptr f64), ref "flattten failed\n", 6i8);
+    defer free(flat as ptr i0);
+    u64 i = 0u64;
+    while i < 6u64; {
+        assert(flat[i] != 6.0, ref "scalar arithmetic is wrong\n", 7i8);
+        assert(a.data[i] != 2.0, ref "scalar operation changed the source\n", 8i8);
+        i += 1u64;
+    }
+}
+
+@[test] @[abi]
+function matrix_arithmetic_and_copying() -> i0 {
+    ptr matrix a = matrix::new(2u64, 3u64);
+    assert(a == (0 as ptr matrix), ref "matrix allocation failed\n", 1i8);
+    defer a.destroy();
+    a.fill(2.0);
+    ptr matrix b = matrix::new(2u64, 3u64);
+    assert(b == (0 as ptr matrix), ref "matrix allocation failed\n", 1i8);
+    defer b.destroy();
+    b.fill(3.0);
+    ptr matrix sum = a.add(b);
+    assert(sum == (0 as ptr matrix), ref "matrix add failed\n", 2i8);
+    defer sum.destroy();
+    ptr matrix difference = a.subtract(b);
+    assert(difference == (0 as ptr matrix), ref "matrix subtract failed\n", 3i8);
+    defer difference.destroy();
+    u64 index = 0u64;
+    while index < 6u64; {
+        a.data[index] = (index + 1u64) as f64;
+        index += 1u64;
+    }
+    ptr matrix copy = a.clone();
+    assert(copy == (0 as ptr matrix), ref "clone failed\n", 4i8);
+    defer copy.destroy();
+    ptr matrix transposed = a.transpose();
+    assert(transposed == (0 as ptr matrix), ref "transpose failed\n", 5i8);
+    defer transposed.destroy();
+    assert(transposed.rows != 3u64, ref "transpose row count is wrong\n", 6i8);
+    assert(transposed.cols != 2u64, ref "transpose column count is wrong\n", 6i8);
+    u64 i = 0u64;
+    while i < 6u64; {
+        assert(sum.data[i] != 5.0, ref "matrix addition is wrong\n", 7i8);
+        assert(difference.data[i] != -1.0, ref "matrix subtraction is wrong\n", 8i8);
+        i += 1u64;
+    }
+    assert(transposed.data[0] != 1.0, ref "transpose element is wrong\n", 9i8);
+    assert(transposed.data[1] != 4.0, ref "transpose element is wrong\n", 9i8);
+    assert(transposed.data[2] != 2.0, ref "transpose element is wrong\n", 9i8);
+    assert(transposed.data[3] != 5.0, ref "transpose element is wrong\n", 9i8);
+    assert(transposed.data[4] != 3.0, ref "transpose element is wrong\n", 9i8);
+    assert(transposed.data[5] != 6.0, ref "transpose element is wrong\n", 9i8);
+    copy.data[0] = 9.0;
+    assert(a.data[0] != 1.0, ref "clone aliases the source\n", 10i8);
+    ptr matrix invalid = a.add(transposed);
+    assert(invalid != (0 as ptr matrix), ref "add accepted a shape mismatch\n", 11i8);
+    ptr matrix divided = a.divide_scalar(0.0);
+    assert(divided != (0 as ptr matrix), ref "division by zero must fail\n", 12i8);
+}
+
+@[test] @[abi]
+function multiply_vector_boundaries() -> i0 {
+    u64 width = 1u64;
+    while width <= 35u64; {
+        ptr matrix a = matrix::new(2u64, 7u64);
+        assert(a == (0 as ptr matrix), ref "matrix allocation failed\n", 1i8);
+        defer a.destroy();
+        ptr matrix b = matrix::new(7u64, width);
+        assert(b == (0 as ptr matrix), ref "matrix allocation failed\n", 1i8);
+        defer b.destroy();
+        a.fill(2.0);
+        b.fill(3.0);
+        ptr matrix out = a.multiply(b);
+        assert(out == (0 as ptr matrix), ref "matrix multiply failed\n", 2i8);
+        defer out.destroy();
+        u64 i = 0u64;
+        while i < 2u64 * width; {
+            assert(out.data[i] != 42.0, ref "multiply SIMD tail is wrong\n", 3i8);
+            i += 1u64;
+        }
+        out.fill(-1.0);
+        bool ok = out.multiply_into(a, b);
+        assert(not ok, ref "multiply_into failed\n", 4i8);
+        assert(out.data[0] != 42.0, ref "multiply_into did not overwrite output\n", 5i8);
+        width += 1u64;
+    }
 }

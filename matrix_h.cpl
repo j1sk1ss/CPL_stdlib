@@ -3,6 +3,7 @@
 
 #include "stdlib_h.cpl"
 #include "stdbool_h.cpl"
+#include "string_h.cpl"
 #include "test_h.cpl"
 
 :/ Dense row-major matrix of f64 values.
@@ -40,7 +41,7 @@ container matrix {
     - `r`:[u64] - Row index.
     - `c`:[u64] - Column index.
 
-    Returns the element, or 0.0 when the index is out of range:[f64]
+    Returns the element, or 0.0 when self is null or the index is out of range:[f64]
     /:
     @[self]
     @[abi]
@@ -52,14 +53,14 @@ container matrix {
     - `c`:[u64] - Column index.
     - `value`:[f64] - Value to store.
 
-    Returns true on success, false when the index is out of range:[bool]
+    Returns true on success, false when self is null or the index is out of range:[bool]
     /:
     @[self]
     @[abi]
     glob function set(ptr matrix self, u64 r, u64 c, f64 value) -> bool;
 
     :/ Sets every element of the matrix to one value.
-    - `self`:[ptr matrix] - Matrix to modify.
+    - `self`:[ptr matrix] - Matrix to modify. A null pointer is ignored.
     - `value`:[f64] - Value to store in each element.
 
     Returns nothing:[i0]
@@ -73,7 +74,10 @@ container matrix {
     - `a`:[ptr matrix] - Left operand, must be `m x k`.
     - `b`:[ptr matrix] - Right operand, must be `k x n`.
 
-    Returns true on success, false on null arguments, shape mismatch or aliasing:[bool]
+    Uses AVX/FMA on supported x86-64 CPUs, otherwise a portable loop.
+    Define CPL_MATRIX_PORTABLE to force the portable implementation.
+    Overwrites every output element.
+    Returns true on success, false on null arguments, empty matrices, shape mismatch or aliasing:[bool]
     /:
     @[self]
     @[abi]
@@ -83,11 +87,90 @@ container matrix {
     - `a`:[ptr matrix] - Left operand, must be `m x k`.
     - `b`:[ptr matrix] - Right operand, must be `k x n`.
 
+    Uses AVX/FMA when available, otherwise a portable loop.
     Returns a new `m x n` matrix that the caller must release with `destroy`, or a null pointer on failure:[ptr matrix]
     /:
     @[self]
     @[abi]
     glob function multiply(ptr matrix a, ptr matrix b) -> ptr matrix;
+
+    :/ Returns the element-wise sum `a + b` in a new matrix.
+    Operands must have identical shapes and are left unchanged.
+    Returns null on null operands, shape mismatch or allocation failure:[ptr matrix]
+    /:
+    @[self]
+    @[abi]
+    glob function add(ptr matrix a, ptr matrix b) -> ptr matrix;
+
+    :/ Returns the element-wise difference `a - b` in a new matrix.
+    Operands must have identical shapes and are left unchanged.
+    Returns null on null operands, shape mismatch or allocation failure:[ptr matrix]
+    /:
+    @[self]
+    @[abi]
+    glob function subtract(ptr matrix a, ptr matrix b) -> ptr matrix;
+
+    :/ Returns a new matrix with `self[r,c] + value` for every element.
+    The source is left unchanged.
+    Returns null on null input or allocation failure; release the result with destroy:[ptr matrix]
+    /:
+    @[self]
+    @[abi]
+    glob function add_scalar(ptr matrix self, f64 value) -> ptr matrix;
+
+    :/ Returns a new matrix with `self[r,c] - value` for every element.
+    The source is left unchanged.
+    Returns null on null input or allocation failure; release the result with destroy:[ptr matrix]
+    /:
+    @[self]
+    @[abi]
+    glob function subtract_scalar(ptr matrix self, f64 value) -> ptr matrix;
+
+    :/ Returns a new matrix with `self[r,c] * value` for every element.
+    The source is left unchanged.
+    Returns null on null input or allocation failure; release the result with destroy:[ptr matrix]
+    /:
+    @[self]
+    @[abi]
+    glob function multiply_scalar(ptr matrix self, f64 value) -> ptr matrix;
+
+    :/ Returns a new matrix with `self[r,c] / value` for every element.
+    The source is left unchanged. Division by +0.0 or -0.0 returns null.
+    Returns null on null input or allocation failure; release the result with destroy:[ptr matrix]
+    /:
+    @[self]
+    @[abi]
+    glob function divide_scalar(ptr matrix self, f64 value) -> ptr matrix;
+
+    :/ Returns an independent copy of self in a new matrix.
+    Returns null on null input or allocation failure; release the result with destroy:[ptr matrix]
+    /:
+    @[self]
+    @[abi]
+    glob function clone(ptr matrix self) -> ptr matrix;
+
+    :/ Returns the transpose of self (`cols x rows`) in a new matrix.
+    Returns null on null input or allocation failure; release the result with destroy:[ptr matrix]
+    /:
+    @[self]
+    @[abi]
+    glob function transpose(ptr matrix self) -> ptr matrix;
+
+    :/ Copies the matrix into an independent contiguous array in row-major order.
+    The returned array has `rows * cols` elements. The source is left unchanged.
+    The caller owns the array and must release it with `free(result as ptr i0)`.
+    Returns null on null input, invalid size or allocation failure:[ptr f64]
+    /:
+    @[self]
+    @[abi]
+    glob function flatten(ptr matrix self) -> ptr f64;
+
+    :/ Alias for flatten, with the same copying and ownership rules:[ptr f64]
+    /:
+    @[self]
+    @[abi]
+    glob function flattten(ptr matrix self) -> ptr f64;
+
 }
 
 #endif
