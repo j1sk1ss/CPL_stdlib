@@ -1,0 +1,148 @@
+#ifndef CPL_HASH_MAP_H_
+#define CPL_HASH_MAP_H_ 0
+
+#include "stdlib_h.cpl"
+#include "stdbool_h.cpl"
+#include "string_h.cpl"
+
+:/ Internal collision-chain node. Do not modify its fields directly.
+The map owns the node and the key buffer; the caller owns the value.
+/:
+container hash_map_entry {
+    ptr hash_map_entry next;
+    ptr u8             key;
+    ptr i0             value;
+    u64                key_size;
+    u64                hash;
+}
+
+:/ Hash map from byte sequences to caller-owned payload pointers.
+- `buckets`:[ptr ptr hash_map_entry] - Internal collision chains.
+- `bucket_count`:[u64] - Number of buckets, always a power of two.
+- `len`:[u64] - Number of distinct keys.
+
+Keys are copied and compared by their bytes and length. Binary keys may contain
+zero bytes; an empty key may use a null pointer. Integer and structure keys use
+their byte representation, including any padding, so initialize all key bytes.
+String methods omit the terminating zero. Null values are allowed: use contains
+or try_get to distinguish a stored null from a missing key.
+
+The map owns its copied keys, nodes and bucket array, but never frees values.
+The bucket array grows automatically before the load exceeds 75 percent.
+Lookup, insertion and removal take expected O(1) bucket work plus O(key_size);
+collisions can make the bucket work O(len). Hashing uses FNV-1a with the target
+word width (32 bits on i386, 64 bits on x86-64) and is not cryptographic.
+Do not modify the fields directly or copy the owning object by value.
+/:
+container hash_map {
+    ptr ptr hash_map_entry buckets;
+    u64                    bucket_count;
+    u64                    len;
+
+    :/ Allocates an empty map with the minimum bucket array.
+    Returns the map, or null on allocation failure:[ptr hash_map]
+    /:
+    @[abi]
+    glob function new() -> ptr hash_map;
+
+    :/ Allocates an empty map with room for at least initial_capacity entries.
+    Zero selects the minimum table size. No entry is inserted by this call.
+    Returns the map, or null on invalid capacity or allocation failure:[ptr hash_map]
+    /:
+    @[abi]
+    glob function with_capacity(u64 initial_capacity) -> ptr hash_map;
+
+    :/ Reserves room for minimum_capacity entries without another bucket resize.
+    Existing keys and values are preserved. This never shrinks the table.
+    Returns false on null self, excessive capacity or allocation failure;
+    on failure the map is unchanged:[bool]
+    /:
+    @[self] @[abi]
+    glob function reserve(ptr hash_map self, u64 minimum_capacity) -> bool;
+
+    :/ Inserts or replaces a value, copying key_size bytes from key.
+    Replacement preserves size and does not allocate or free either value.
+    A null key is valid only when key_size is zero.
+    Returns true on success, false on invalid arguments or allocation failure;
+    on failure the map is unchanged:[bool]
+    /:
+    @[self] @[abi]
+    glob function set(ptr hash_map self, ptr i0 key, u64 key_size, ptr i0 value) -> bool;
+
+    :/ Returns the value for a byte key, or null for a missing key or invalid input.
+    Stored null values also return null; use contains or try_get to distinguish them:[ptr i0]
+    /:
+    @[self] @[abi]
+    glob function get(ptr hash_map self, ptr i0 key, u64 key_size) -> ptr i0;
+
+    :/ Looks up a byte key and writes its value, including null, to output.
+    Returns true when found, false for a missing key or invalid arguments.
+    A null output is invalid; on failure its previous value is preserved:[bool]
+    /:
+    @[self] @[abi]
+    glob function try_get(ptr hash_map self, ptr i0 key, u64 key_size, ptr ptr i0 output) -> bool;
+
+    :/ Returns whether the byte key exists, including entries with null values.
+    Invalid arguments return false:[bool]
+    /:
+    @[self] @[abi]
+    glob function contains(ptr hash_map self, ptr i0 key, u64 key_size) -> bool;
+
+    :/ Removes a byte key and frees its copied key and entry, leaving the value alive.
+    Returns true if removed, false if missing or the arguments are invalid:[bool]
+    /:
+    @[self] @[abi]
+    glob function remove(ptr hash_map self, ptr i0 key, u64 key_size) -> bool;
+
+    :/ Inserts or replaces a value for a null-terminated string key.
+    Copies the string bytes without the terminator. Null keys are invalid.
+    Returns false on invalid arguments or allocation failure:[bool]
+    /:
+    @[self] @[abi]
+    glob function set_str(ptr hash_map self, ptr i8 key, ptr i0 value) -> bool;
+
+    :/ Returns the value for a null-terminated string key, or null if missing or invalid:[ptr i0]
+    /:
+    @[self] @[abi]
+    glob function get_str(ptr hash_map self, ptr i8 key) -> ptr i0;
+
+    :/ Looks up a string key, distinguishing missing entries from stored null values.
+    On failure output is unchanged. Null keys and null output are invalid:[bool]
+    /:
+    @[self] @[abi]
+    glob function try_get_str(ptr hash_map self, ptr i8 key, ptr ptr i0 output) -> bool;
+
+    :/ Returns whether a null-terminated string key exists. Null keys return false:[bool]
+    /:
+    @[self] @[abi]
+    glob function contains_str(ptr hash_map self, ptr i8 key) -> bool;
+
+    :/ Removes a string key without freeing its value. Missing and null keys return false:[bool]
+    /:
+    @[self] @[abi]
+    glob function remove_str(ptr hash_map self, ptr i8 key) -> bool;
+
+    :/ Removes all entries and copied keys, retaining the bucket array for reuse.
+    Values are not freed. A null self is ignored:[i0]
+    /:
+    @[self] @[abi]
+    glob function clear(ptr hash_map self) -> i0;
+
+    :/ Clears and frees a map allocated by new, leaving its values alive.
+    A null self is ignored:[i0]
+    /:
+    @[self] @[abi]
+    glob function destroy(ptr hash_map self) -> i0;
+
+    :/ Returns the number of entries, or zero for a null self:[u64]
+    /:
+    @[self] @[abi]
+    glob function size(ptr hash_map self) -> u64;
+
+    :/ Returns true for an empty map or a null self:[bool]
+    /:
+    @[self] @[abi]
+    glob function empty(ptr hash_map self) -> bool;
+}
+
+#endif

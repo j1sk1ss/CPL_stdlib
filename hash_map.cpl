@@ -1,0 +1,444 @@
+#include "hash_map_h.cpl"
+#include "test_h.cpl"
+
+#ifdef CCPL_GNUI386
+    #define HASH_MAP_MAX_BUCKETS 268435456u64
+    #define HASH_MAP_MAX_KEY_SIZE 2147483647u64
+    #define HASH_MAP_OFFSET_BASIS 2166136261u64
+    #define HASH_MAP_PRIME 16777619u64
+#endif
+#ifndef CCPL_GNUI386
+    #define HASH_MAP_MAX_BUCKETS 1152921504606846976u64
+    #define HASH_MAP_MAX_KEY_SIZE 9223372036854775807u64
+    #define HASH_MAP_OFFSET_BASIS 14695981039346656037u64
+    #define HASH_MAP_PRIME 1099511628211u64
+#endif
+
+function hash_map_hash(ptr u8 key, u64 key_size) -> u64 {
+    u64 hash = HASH_MAP_OFFSET_BASIS;
+    u64 i = 0u64;
+    while i < key_size; {
+        hash = hash ^ (key[i] as u64);
+        hash = hash * HASH_MAP_PRIME;
+        i += 1u64;
+    }
+    hash
+}
+
+function hash_map_free_entry(ptr hash_map_entry entry) -> i0 {
+    if not entry; return;
+    defer free(entry as ptr i0);
+    if entry.key; free(entry.key as ptr i0);
+}
+
+function hash_map_find_hashed(ptr hash_map self, ptr i0 key, u64 key_size, u64 hash) -> ptr hash_map_entry {
+    u64 index = hash & (self.bucket_count - 1u64);
+    ptr hash_map_entry entry = self.buckets[index];
+    while entry; {
+        if entry.hash == hash && entry.key_size == key_size; {
+            if not key_size; return entry;
+            if memcmp(entry.key as ptr i0, key, key_size) == 0i32; return entry;
+        }
+        entry = entry.next;
+    }
+    0 as ptr hash_map_entry
+}
+
+function hash_map_find(ptr hash_map self, ptr i0 key, u64 key_size) -> ptr hash_map_entry {
+    if
+        not self                         ||
+        key_size > HASH_MAP_MAX_KEY_SIZE ||
+        (not key && key_size != 0u64);
+    return 0 as ptr hash_map_entry;
+
+    u64 hash = hash_map_hash(key as ptr u8, key_size);
+    hash_map_find_hashed(self, key, key_size, hash)
+}
+
+glob function hash_map::new() -> ptr hash_map {
+    hash_map::with_capacity(0u64)
+}
+
+glob function hash_map::with_capacity(u64 initial_capacity) -> ptr hash_map {
+    ptr hash_map self = malloc(sizeof(hash_map) as u64) as ptr hash_map;
+    if not self; return 0 as ptr hash_map;
+
+    self.buckets = 0 as ptr ptr hash_map_entry;
+    self.bucket_count = 0u64;
+    self.len = 0u64;
+    if not self.reserve(initial_capacity); {
+        defer free(self as ptr i0);
+        return 0 as ptr hash_map;
+    }
+    self
+}
+
+glob function hash_map::reserve(ptr hash_map self, u64 minimum_capacity) -> bool {
+    if
+        not self ||
+        minimum_capacity > HASH_MAP_MAX_BUCKETS - (HASH_MAP_MAX_BUCKETS >> 2u64);
+    return false;
+
+    u64 target = self.bucket_count;
+    if not target; target = 16u64;
+    while minimum_capacity > target - (target >> 2u64); {
+        target *= 2u64;
+    }
+    if target == self.bucket_count; return true;
+
+    u64 bucket_bytes = sizeof(usize) as u64;
+    ptr ptr hash_map_entry buckets = calloc(target, bucket_bytes) as ptr ptr hash_map_entry;
+    if not buckets; return false;
+
+    ptr ptr hash_map_entry old_buckets = self.buckets;
+    defer free(old_buckets as ptr i0);
+    u64 i = 0u64;
+    while i < self.bucket_count; {
+        ptr hash_map_entry entry = old_buckets[i];
+        while entry; {
+            ptr hash_map_entry next = entry.next;
+            u64 index = entry.hash & (target - 1u64);
+            entry.next = buckets[index];
+            buckets[index] = entry;
+            entry = next;
+        }
+        i += 1u64;
+    }
+    self.buckets = buckets;
+    self.bucket_count = target;
+    true
+}
+
+glob function hash_map::set(ptr hash_map self, ptr i0 key, u64 key_size, ptr i0 value) -> bool {
+    if
+        not self                         ||
+        key_size > HASH_MAP_MAX_KEY_SIZE ||
+        (not key && key_size != 0u64);
+    return false;
+
+    u64 hash = hash_map_hash(key as ptr u8, key_size);
+    ptr hash_map_entry existing = hash_map_find_hashed(self, key, key_size, hash);
+    if existing; {
+        existing.value = value;
+        return true;
+    }
+
+    ptr hash_map_entry entry = malloc(sizeof(hash_map_entry) as u64) as ptr hash_map_entry;
+    if not entry; return false;
+    entry.key = 0 as ptr u8;
+    entry.key_size = key_size;
+    entry.hash = hash;
+    entry.value = value;
+    entry.next = 0 as ptr hash_map_entry;
+    if key_size; {
+        entry.key = malloc(key_size) as ptr u8;
+        if not entry.key; {
+            defer hash_map_free_entry(entry);
+            return false;
+        }
+        memcpy(entry.key as ptr i0, key, key_size);
+    }
+
+    if not self.reserve(self.len + 1u64); {
+        defer hash_map_free_entry(entry);
+        return false;
+    }
+    u64 index = hash & (self.bucket_count - 1u64);
+    entry.next = self.buckets[index];
+    self.buckets[index] = entry;
+    self.len += 1u64;
+    true
+}
+
+glob function hash_map::get(ptr hash_map self, ptr i0 key, u64 key_size) -> ptr i0 {
+    ptr hash_map_entry entry = hash_map_find(self, key, key_size);
+    if not entry; return 0 as ptr i0;
+    entry.value
+}
+
+glob function hash_map::try_get(ptr hash_map self, ptr i0 key, u64 key_size, ptr ptr i0 output) -> bool {
+    if not output; return false;
+    ptr hash_map_entry entry = hash_map_find(self, key, key_size);
+    if not entry; return false;
+    dref output = entry.value;
+    true
+}
+
+glob function hash_map::contains(ptr hash_map self, ptr i0 key, u64 key_size) -> bool {
+    ptr hash_map_entry entry = hash_map_find(self, key, key_size);
+    entry != (0 as ptr hash_map_entry)
+}
+
+glob function hash_map::remove(ptr hash_map self, ptr i0 key, u64 key_size) -> bool {
+    if
+        not self                         ||
+        key_size > HASH_MAP_MAX_KEY_SIZE ||
+        (not key && key_size != 0u64);
+    return false;
+
+    u64 hash = hash_map_hash(key as ptr u8, key_size);
+    u64 index = hash & (self.bucket_count - 1u64);
+    ptr hash_map_entry previous = 0 as ptr hash_map_entry;
+    ptr hash_map_entry entry = self.buckets[index];
+    while entry; {
+        bool matches = false;
+        if entry.hash == hash && entry.key_size == key_size; {
+            if not key_size; matches = true;
+            else matches = memcmp(entry.key as ptr i0, key, key_size) == 0i32;
+        }
+        if matches; {
+            if previous; previous.next = entry.next;
+            else self.buckets[index] = entry.next;
+            self.len -= 1u64;
+            defer hash_map_free_entry(entry);
+            return true;
+        }
+        previous = entry;
+        entry = entry.next;
+    }
+    false
+}
+
+glob function hash_map::set_str(ptr hash_map self, ptr i8 key, ptr i0 value) -> bool {
+    if
+        not self ||
+        not key;
+    return false;
+
+    self.set(key as ptr i0, strlen(key), value)
+}
+
+glob function hash_map::get_str(ptr hash_map self, ptr i8 key) -> ptr i0 {
+    if
+        not self ||
+        not key;
+    return 0 as ptr i0;
+
+    self.get(key as ptr i0, strlen(key))
+}
+
+glob function hash_map::try_get_str(ptr hash_map self, ptr i8 key, ptr ptr i0 output) -> bool {
+    if
+        not self ||
+        not key  ||
+        not output;
+    return false;
+
+    self.try_get(key as ptr i0, strlen(key), output)
+}
+
+glob function hash_map::contains_str(ptr hash_map self, ptr i8 key) -> bool {
+    if
+        not self ||
+        not key;
+    return false;
+
+    self.contains(key as ptr i0, strlen(key))
+}
+
+glob function hash_map::remove_str(ptr hash_map self, ptr i8 key) -> bool {
+    if
+        not self ||
+        not key;
+    return false;
+
+    self.remove(key as ptr i0, strlen(key))
+}
+
+glob function hash_map::clear(ptr hash_map self) -> i0 {
+    if not self; return;
+    u64 i = 0u64;
+    while i < self.bucket_count; {
+        ptr hash_map_entry entry = self.buckets[i];
+        while entry; {
+            ptr hash_map_entry current = entry;
+            entry = current.next;
+            hash_map_free_entry(current);
+        }
+        self.buckets[i] = 0 as ptr hash_map_entry;
+        i += 1u64;
+    }
+    self.len = 0u64;
+}
+
+glob function hash_map::destroy(ptr hash_map self) -> i0 {
+    if not self; return;
+    defer free(self as ptr i0);
+    defer free(self.buckets as ptr i0);
+    self.clear();
+}
+
+glob function hash_map::size(ptr hash_map self) -> u64 {
+    if not self; return 0u64;
+    self.len
+}
+
+glob function hash_map::empty(ptr hash_map self) -> bool {
+    if not self; return true;
+    self.len == 0u64
+}
+
+@[test] @[abi]
+function hash_map_strings_and_replacement() -> i0 {
+    ptr hash_map map = hash_map::new();
+    assert(map == (0 as ptr hash_map), ref "hash map allocation failed\n", 1i8);
+    defer map.destroy();
+    assert(not map.empty(), ref "new map is not empty\n", 2i8);
+
+    i32 first = 41i32;
+    i32 second = 42i32;
+    arr key[4, i8] = {'k', 'e', 'y', 0i8};
+    bool ok = map.set_str(ref key[0], (ref first) as ptr i0);
+    assert(not ok, ref "string insertion failed\n", 3i8);
+    key[0] = 'x';
+    ptr i0 value = map.get_str(ref "key");
+    assert(value != ((ref first) as ptr i0), ref "map did not copy the key\n", 4i8);
+    assert(map.contains_str(ref key[0]), ref "mutating source key changed stored key\n", 5i8);
+
+    ok = map.set_str(ref "key", (ref second) as ptr i0);
+    assert(not ok, ref "replacement failed\n", 6i8);
+    assert(map.size() != 1u64, ref "replacement changed map size\n", 7i8);
+    value = map.get_str(ref "key");
+    assert(value != ((ref second) as ptr i0), ref "replacement did not update value\n", 8i8);
+    assert(first != 41i32, ref "map changed the replaced payload\n", 9i8);
+
+    ok = map.remove_str(ref "key");
+    assert(not ok, ref "string removal failed\n", 10i8);
+    assert(map.remove_str(ref "key"), ref "missing key removed twice\n", 11i8);
+    assert(not map.empty(), ref "removed map is not empty\n", 12i8);
+    assert(second != 42i32, ref "removal changed the payload\n", 13i8);
+}
+
+@[test] @[abi]
+function hash_map_binary_empty_and_null_values() -> i0 {
+    ptr hash_map map = hash_map::new();
+    assert(map == (0 as ptr hash_map), ref "hash map allocation failed\n", 1i8);
+    defer map.destroy();
+    arr key[3, u8] = {1u8, 0u8, 2u8};
+    arr equal_key[3, u8] = {1u8, 0u8, 2u8};
+    u64 payload = 42u64;
+    bool ok = map.set((ref key[0]) as ptr i0, 3u64, (ref payload) as ptr i0);
+    assert(not ok, ref "binary insertion failed\n", 2i8);
+    ok = map.set((ref key[0]) as ptr i0, 1u64, 0 as ptr i0);
+    assert(not ok, ref "prefix insertion failed\n", 3i8);
+    ok = map.set(0 as ptr i0, 0u64, (ref payload) as ptr i0);
+    assert(not ok, ref "empty key insertion failed\n", 4i8);
+    assert(map.size() != 3u64, ref "key lengths are not distinguished\n", 5i8);
+
+    key[2] = 9u8;
+    ptr i0 value = map.get((ref equal_key[0]) as ptr i0, 3u64);
+    assert(value != ((ref payload) as ptr i0), ref "binary key copy is wrong\n", 6i8);
+    assert(map.contains((ref key[0]) as ptr i0, 3u64), ref "changed binary key was found\n", 7i8);
+    arr empty_key[1, i8] = {0i8};
+    value = map.get_str(ref empty_key[0]);
+    assert(value != ((ref payload) as ptr i0), ref "empty string and empty key differ\n", 8i8);
+
+    value = (ref payload) as ptr i0;
+    ok = map.try_get((ref equal_key[0]) as ptr i0, 1u64, ref value);
+    assert(not ok, ref "stored null was reported missing\n", 9i8);
+    assert(value != (0 as ptr i0), ref "stored null value is wrong\n", 10i8);
+    assert(not map.contains((ref equal_key[0]) as ptr i0, 1u64), ref "stored null key is missing\n", 11i8);
+    value = (ref payload) as ptr i0;
+    ok = map.try_get_str(ref "missing", ref value);
+    assert(ok, ref "missing key was found\n", 12i8);
+    assert(value != ((ref payload) as ptr i0), ref "failed lookup modified output\n", 13i8);
+    ok = map.remove(0 as ptr i0, 0u64);
+    assert(not ok, ref "empty key removal failed\n", 14i8);
+}
+
+@[test] @[abi]
+function hash_map_collision_chain_removal() -> i0 {
+    ptr hash_map map = hash_map::new();
+    assert(map == (0 as ptr hash_map), ref "hash map allocation failed\n", 1i8);
+    defer map.destroy();
+    arr keys[4, u8] = {0u8, 16u8, 32u8, 48u8};
+    arr values[4, u64] = {10u64, 20u64, 30u64, 40u64};
+    u64 i = 0u64;
+    while i < 4u64; {
+        bool ok = map.set((ref keys[i]) as ptr i0, 1u64, (ref values[i]) as ptr i0);
+        assert(not ok, ref "collision insertion failed\n", 2i8);
+        i += 1u64;
+    }
+    ptr hash_map_entry entry = map.buckets[15u64];
+    u64 chain_length = 0u64;
+    while entry; {
+        chain_length += 1u64;
+        entry = entry.next;
+    }
+    assert(chain_length != 4u64, ref "test keys did not collide\n", 3i8);
+    i = 0u64;
+    while i < 4u64; {
+        ptr i0 got = map.get((ref keys[i]) as ptr i0, 1u64);
+        assert(got != ((ref values[i]) as ptr i0), ref "collision lookup is wrong\n", 4i8);
+        i += 1u64;
+    }
+    bool ok = map.remove((ref keys[1]) as ptr i0, 1u64);
+    assert(not ok, ref "middle collision removal failed\n", 5i8);
+    ok = map.remove((ref keys[3]) as ptr i0, 1u64);
+    assert(not ok, ref "head collision removal failed\n", 6i8);
+    ok = map.remove((ref keys[0]) as ptr i0, 1u64);
+    assert(not ok, ref "tail collision removal failed\n", 7i8);
+    assert(map.size() != 1u64, ref "collision removal changed wrong number of entries\n", 8i8);
+    ptr i0 remaining = map.get((ref keys[2]) as ptr i0, 1u64);
+    assert(remaining != ((ref values[2]) as ptr i0), ref "collision removal lost another key\n", 9i8);
+}
+
+@[test] @[abi]
+function hash_map_growth_reserve_and_reuse() -> i0 {
+    ptr hash_map map = hash_map::with_capacity(2u64);
+    assert(map == (0 as ptr hash_map), ref "hash map allocation failed\n", 1i8);
+    defer map.destroy();
+    arr values[160, u64];
+    u64 i = 0u64;
+    while i < 160u64; {
+        values[i] = i + 1u64;
+        bool ok = map.set((ref i) as ptr i0, sizeof(u64) as u64, (ref values[i]) as ptr i0);
+        assert(not ok, ref "growth insertion failed\n", 2i8);
+        i += 1u64;
+    }
+    assert(map.size() != 160u64, ref "growth lost entries\n", 3i8);
+    assert(map.bucket_count < 256u64, ref "automatic growth did not keep the load below 75 percent\n", 3i8);
+    bool reserved = map.reserve(1000u64);
+    assert(not reserved, ref "reserve failed\n", 4i8);
+    u64 capacity = map.bucket_count;
+    i = 0u64;
+    while i < 160u64; {
+        ptr i0 got = map.get((ref i) as ptr i0, sizeof(u64) as u64);
+        assert(got != ((ref values[i]) as ptr i0), ref "rehash lost a value\n", 5i8);
+        i += 1u64;
+    }
+    map.clear();
+    assert(not map.empty(), ref "clear did not empty the map\n", 6i8);
+    assert(map.bucket_count != capacity, ref "clear discarded reserved capacity\n", 7i8);
+    bool ok = map.set_str(ref "reuse", (ref values[0]) as ptr i0);
+    assert(not ok, ref "insertion after clear failed\n", 8i8);
+    ptr i0 got = map.get_str(ref "reuse");
+    assert(got != ((ref values[0]) as ptr i0), ref "lookup after clear failed\n", 9i8);
+    assert(values[0] != 1u64, ref "clear changed a caller-owned payload\n", 10i8);
+}
+
+@[test] @[abi]
+function hash_map_invalid_arguments() -> i0 {
+    ptr hash_map map = hash_map::new();
+    assert(map == (0 as ptr hash_map), ref "hash map allocation failed\n", 1i8);
+    defer map.destroy();
+    ptr hash_map absent = 0 as ptr hash_map;
+    bool ok = absent.set_str(ref "key", 0 as ptr i0);
+    assert(ok, ref "null map accepted insertion\n", 2i8);
+    ok = map.set(0 as ptr i0, 1u64, 0 as ptr i0);
+    assert(ok, ref "nonempty null key accepted\n", 3i8);
+    ok = map.set_str(0 as ptr i8, 0 as ptr i0);
+    assert(ok, ref "null string accepted\n", 4i8);
+    ok = map.try_get_str(ref "key", 0 as ptr ptr i0);
+    assert(ok, ref "null lookup output accepted\n", 5i8);
+    u64 capacity = map.bucket_count;
+    ok = map.reserve(HASH_MAP_MAX_BUCKETS);
+    assert(ok, ref "impossible reserve accepted\n", 6i8);
+    assert(map.bucket_count != capacity, ref "failed reserve changed capacity\n", 7i8);
+    ptr hash_map invalid = hash_map::with_capacity(HASH_MAP_MAX_BUCKETS);
+    assert(invalid != (0 as ptr hash_map), ref "impossible constructor capacity accepted\n", 8i8);
+    assert(not absent.empty(), ref "null map is not treated as empty\n", 9i8);
+    assert(absent.size() != 0u64, ref "null map has nonzero size\n", 10i8);
+    absent.clear();
+    absent.destroy();
+}
