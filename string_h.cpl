@@ -359,6 +359,7 @@ Returns a pointer to the allocated duplicate, or a null pointer on failure:[ptr 
 /:
 container string {
     ptr i8 body;
+    u64    len;
 
     :/ Creates an owned string object from a null-terminated byte string.
     - `data`:[ptr i8] - Null-terminated byte string used to initialize the object.
@@ -368,15 +369,6 @@ container string {
     /:
     @[abi]
     glob function new(ptr i8 data) -> ptr string;
-
-    :/ Returns the length of the byte sequence owned by a string object.
-    - `self`:[ptr string] - Pointer to the current string object.
-
-    Returns the number of bytes before the terminating null byte:[i32]
-    /:
-    @[self]
-    @[abi]
-    glob function strlen(ptr string self) -> i32;
 
     :/ Checks whether two strings contain equal byte sequences.
     - `self`:[ptr string] - Pointer to the current string object.

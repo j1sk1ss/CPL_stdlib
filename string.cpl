@@ -1,13 +1,11 @@
 #include "string_h.cpl"
+#include "test_h.cpl"
 
 glob function string::new(ptr i8 data) -> ptr string {
     ptr string self = malloc(sizeof(string)) as ptr string;
     self.body = strdup(data);
+    self.len  = strlen(data);
     self
-}
-
-glob function string::strlen(ptr string self) -> i32 {
-    strlen(self.body) as i32
 }
 
 glob function string::equals(ptr string self, ptr string other) -> bool {
@@ -21,4 +19,90 @@ glob function string::destroy(ptr string self) -> i0 {
 
 glob function string::print(ptr string self) -> i0 {
     printf(self.body);
+}
+
+@[test] @[abi]
+function string_new_copies_data() -> i0 {
+    arr data[6, i8] = {'H', 'e', 'l', 'l', 'o', 0i8};
+    ptr string value = string::new(ref data[0]);
+    assert(not value, ref "string allocation failed\n", 1);
+    defer value.destroy();
+    assert(not value.body, ref "string body allocation failed\n", 2);
+    assert(value.body == ref data[0], ref "string body aliases the source\n", 3);
+    assert(strcmp(value.body, ref "Hello") != 0, ref "string content is wrong\n", 4);
+    assert(value.len != 5u64, ref "stored string length is wrong\n", 5);
+    assert(value.body[5] != 0i8, ref "string is not null-terminated\n", 6);
+
+    data[0] = 'J';
+    data[1] = 0i8;
+    assert(strcmp(value.body, ref "Hello") != 0, ref "source mutation changed the string\n", 8);
+    assert(value.len != 5, ref "source mutation changed string length\n", 9);
+}
+
+@[test] @[abi]
+function string_new_empty() -> i0 {
+    ptr string value = string::new(ref "");
+    assert(not value, ref "empty string allocation failed\n", 1);
+    defer value.destroy();
+    assert(not value.body, ref "empty string body allocation failed\n", 2);
+    assert(value.body[0] != 0i8, ref "empty string is not null-terminated\n", 3);
+    assert(value.len != 0u64, ref "stored empty string length is wrong\n", 4);
+}
+
+@[test] @[abi]
+function string_new_stops_at_terminator() -> i0 {
+    arr data[4, i8] = {'a', 0i8, 'b', 0i8};
+    ptr string value = string::new(ref data[0]);
+    assert(not value, ref "string allocation failed\n", 1);
+    defer value.destroy();
+    assert(strcmp(value.body, ref "a") != 0, ref "string copied past the terminator\n", 2);
+    assert(value.len != 1u64, ref "stored length includes bytes after the terminator\n", 3);
+}
+
+@[test] @[abi]
+function string_equals_same_content() -> i0 {
+    ptr string first = string::new(ref "Hello");
+    defer first.destroy();
+    ptr string second = string::new(ref "Hello");
+    defer second.destroy();
+
+    assert(not first.equals(first), ref "string is not equal to itself\n", 1);
+    assert(not first.equals(second), ref "equal strings compare unequal\n", 2);
+    assert(not second.equals(first), ref "string equality is not symmetric\n", 3);
+    assert(first.body == second.body, ref "strings share an owned buffer\n", 4);
+
+    second.body[0] = 'J';
+    assert(first.body[0] != 'H', ref "mutating one string changed another\n", 5);
+    assert(first.equals(second), ref "different strings compare equal after mutation\n", 6);
+}
+
+@[test] @[abi]
+function string_equals_different_content() -> i0 {
+    ptr string value = string::new(ref "Hello");
+    defer value.destroy();
+    ptr string other_case = string::new(ref "hello");
+    defer other_case.destroy();
+    ptr string prefix = string::new(ref "Hell");
+    defer prefix.destroy();
+    ptr string suffix = string::new(ref "Help");
+    defer suffix.destroy();
+
+    assert(value.equals(other_case), ref "string equality ignores case\n", 1);
+    assert(value.equals(prefix), ref "string equals its shorter prefix\n", 2);
+    assert(prefix.equals(value), ref "string equals a longer string\n", 3);
+    assert(prefix.equals(suffix), ref "different strings of equal length compare equal\n", 4);
+}
+
+@[test] @[abi]
+function string_equals_empty() -> i0 {
+    ptr string first = string::new(ref "");
+    defer first.destroy();
+    ptr string second = string::new(ref "");
+    defer second.destroy();
+    ptr string nonempty = string::new(ref "a");
+    defer nonempty.destroy();
+
+    assert(not first.equals(second), ref "empty strings compare unequal\n", 1);
+    assert(first.equals(nonempty), ref "empty string equals a nonempty string\n", 2);
+    assert(nonempty.equals(first), ref "nonempty string equals an empty string\n", 3);
 }
